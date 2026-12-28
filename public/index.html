@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>فلتر مطور إعصار الموجة 🌪️</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; background:#0b0f17; color:#e8edf5; }
+  header { padding:18px 16px 8px; text-align:center; }
+  h1 { margin:0; font-size:26px; }
+  .sub { color:#93a3ba; font-size:13px; margin-top:6px; line-height:1.9; }
+  .wrap { max-width:1100px; margin:0 auto; padding:10px 14px 30px; }
+  .pulse { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0; }
+  .pcard { background:#121a28; border:1px solid #1e2a3f; border-radius:14px; padding:12px; text-align:center; }
+  .pcard .k { color:#93a3ba; font-size:12px; }
+  .pcard .v { font-size:20px; font-weight:700; margin:4px 0; }
+  .up { color:#2ecc71; } .down { color:#ff5c5c; }
+  .gamma { background:#121a28; border:1px solid #1e2a3f; border-radius:14px; padding:14px; margin:10px 0; line-height:2; font-size:14px; }
+  .gamma b { color:#c9a7ff; }
+  .filters { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 6px; justify-content:center; }
+  .filters button { background:#16202f; color:#cfe0f5; border:1px solid #263650; border-radius:999px; padding:8px 16px; font-size:14px; cursor:pointer; }
+  .filters button.active { background:#5b3df0; border-color:#5b3df0; color:#fff; font-weight:700; }
+  .count { color:#93a3ba; text-align:center; font-size:13px; margin:8px 0 14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+  .card { background:#121a28; border:1px solid #1e2a3f; border-radius:16px; padding:14px; cursor:pointer; }
+  .card:hover { border-color:#35507a; }
+  .card .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .sym { font-size:19px; font-weight:800; }
+  .badge { font-size:12px; padding:4px 10px; border-radius:999px; background:#241a45; color:#c9a7ff; white-space:nowrap; }
+  .meta { color:#93a3ba; font-size:13px; line-height:2; margin-top:6px; }
+  .levels { font-size:13px; line-height:2; margin-top:4px; }
+  .levels .t { color:#ffd54d; } .levels .s { color:#ff5c5c; } .levels .z { color:#6fd3ff; }
+  .chartbox { margin-top:10px; display:none; }
+  canvas { width:100%; height:260px; background:#05080e; border-radius:12px; }
+  .empty { text-align:center; color:#93a3ba; padding:40px 10px; line-height:2; }
+  footer { text-align:center; color:#93a3ba; font-size:13px; padding:24px 12px 34px; line-height:2.1; }
+  .sig { color:#e8edf5; font-weight:700; font-size:15px; }
+  #refreshBtn { background:#16202f; color:#cfe0f5; border:1px solid #263650; border-radius:999px; padding:7px 18px; cursor:pointer; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌪️ فلتر مطور إعصار الموجة</h1>
+  <div class="sub" id="status">جارٍ تحميل الإشارات…</div>
+  <div class="sub" id="usage"></div>
+  <div style="margin-top:8px"><button id="refreshBtn">🔄 تحديث المسح</button></div>
+</header>
+<div class="wrap">
+  <div class="pulse" id="pulse"></div>
+  <div class="gamma" id="gamma" style="display:none"></div>
+  <div class="filters" id="marketFilters">
+    <button data-v="ALL" class="active">كل الأسواق</button>
+    <button data-v="US">🇺🇸 الأمريكي</button>
+    <button data-v="SA">🇸🇦 السعودي</button>
+  </div>
+  <div class="filters" id="tfFilters">
+    <button data-v="ALL" class="active">كل الفريمات</button>
+    <button data-v="1d">يومي</button>
+    <button data-v="60m">ساعة</button>
+    <button data-v="15m">15 دقيقة</button>
+  </div>
+  <div class="filters" id="typeFilters">
+    <button data-v="ALL" class="active">كل الإشارات</button>
+    <button data-v="entry">🌪️ منطقة الدخول</button>
+    <button data-v="breakout">اختراق ترند القمم</button>
+    <button data-v="tornado">💜 شمعة الإعصار</button>
+    <button data-v="fib">فيبو الكول</button>
+    <button data-v="sweep">سحب السيولة</button>
+    <button data-v="white">🤍 الشمعة البيضاء</button>
+  </div>
+  <div class="count" id="count"></div>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" style="display:none">لا إشارات مطابقة الآن — الإشارات تظهر بعد إغلاق الشمعة فقط.</div>
+</div>
+<footer>
+  <div>الإشارات من الشموع المغلقة فقط، والأمريكي على فترة 24 ساعة في الساعة و15 دقيقة واليومي على الجلسة الرسمية. الأسعار من Yahoo وقد تتأخر قليلًا، وليست توصية شراء أو بيع.</div>
+  <div class="sig">تمت برمجة وتطوير الموقع بواسطة احمد 💜</div>
+</footer>
+<script>
+const TYPE_LABEL = { entry:'🌪️ منطقة الدخول', breakout:'اختراق ترند القمم', tornado:'💜 شمعة الإعصار', fib:'فيبو الكول', sweep:'سحب السيولة', white:'🤍 الشمعة البيضاء' };
+let DATA = { signals: [], counts: {} };
+let filter = { market:'ALL', tf:'ALL', type:'ALL' };
+const fmt = (x,d) => x==null ? '—' : Number(x).toLocaleString('en-US',{minimumFractionDigits:d==null?2:d, maximumFractionDigits:d==null?2:d});
+const riyadhTime = iso => new Date(iso).toLocaleString('ar-SA',{timeZone:'Asia/Riyadh', hour:'2-digit', minute:'2-digit', day:'numeric', month:'numeric'});
+function deviceId() {
+  let id = localStorage.getItem('wave-device');
+  if (!id) { id = 'd' + Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('wave-device', id); }
+  return id;
+}
+async function postVisit() {
+  try {
+    const r = await fetch('/api/visit', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ deviceId: deviceId() }) });
+    const j = await r.json(); renderUsage(j.usage);
+  } catch(e) {}
+}
+function renderUsage(u) {
+  if (!u) return;
+  document.getElementById('usage').textContent =
+    'مرات الدخول: ' + u.totalOpens + ' · المستخدمون: ' + u.users + ' · دخول اليوم: ' + u.todayOpens + ' · مستخدمو اليوم: ' + u.todayUsers;
+}
+function renderPulse(p) {
+  const box = document.getElementById('pulse');
+  if (!p) { box.innerHTML=''; return; }
+  box.innerHTML = Object.keys(p).map(k => {
+    const v = p[k];
+    if (!v) return '<div class="pcard"><div class="k">'+k+'</div><div class="v">—</div></div>';
+    const cls = v.changePct >= 0 ? 'up' : 'down';
+    return '<div class="pcard"><div class="k">'+k+'</div><div class="v">'+fmt(v.price)+'</div><div class="'+cls+'">'+(v.changePct>=0?'+':'')+fmt(v.changePct)+'%</div></div>';
+  }).join('');
+}
+function renderGamma(g) {
+  const box = document.getElementById('gamma');
+  if (!g) { box.style.display='none'; return; }
+  box.style.display='block';
+  box.innerHTML = '<b>جاما SPX</b> · السعر ' + fmt(g.spot) + ' · المغناطيس <b>' + fmt(g.magnet,0) + '</b>' +
+    (g.flip ? ' · الانقلاب ' + fmt(g.flip,0) : '') +
+    (g.targetAbove ? ' · هدف فوق ' + fmt(g.targetAbove,0) : '') +
+    (g.targetBelow ? ' · هدف تحت ' + fmt(g.targetBelow,0) : '') +
+    '<br><span style="color:#93a3ba">انتهاء ' + g.expiry + ' · المصدر ' + g.source + ' · قراءة ' + riyadhTime(g.readingAt) + ' بتوقيت الرياض</span>';
+}
+function levelsHtml(s) {
+  let h = '';
+  if (s.type === 'entry' && s.entry) {
+    h += '<div class="levels"><span class="z">منطقة الدخول: ' + fmt(s.entry.zoneBottom) + ' – ' + fmt(s.entry.zoneTop) + '</span><br>' +
+      '<span class="t">الأهداف: ' + s.entry.targets.map(t=>fmt(t)).join(' · ') + '</span><br>' +
+      '<span class="s">الوقف: ' + fmt(s.entry.stop) + '</span></div>';
+  } else if (s.type === 'fib' && s.fib) {
+    h += '<div class="levels">درجة الزخم: ' + (s.momentum==null?'—':s.momentum) + ' من 4<br>' +
+      '<span class="t">الأهداف: ' + s.fib.targets.map(t=>fmt(t)).join(' · ') + '</span><br>' +
+      '<span class="s">الوقف: ' + fmt(s.fib.stop) + '</span></div>';
+  } else if (s.type === 'sweep') {
+    h += '<div class="levels">الدعم المسحوب: ' + fmt(s.sweptSupport) + '</div>';
+    if (s.entry) h += '<div class="levels"><span class="t">الأهداف: ' + s.entry.targets.map(t=>fmt(t)).join(' · ') + '</span> · <span class="s">الوقف: ' + fmt(s.entry.stop) + '</span></div>';
+  } else if (s.entry) {
+    h += '<div class="levels"><span class="z">منطقة الدخول: ' + fmt(s.entry.zoneBottom) + ' – ' + fmt(s.entry.zoneTop) + '</span><br>' +
+      '<span class="t">الأهداف: ' + s.entry.targets.map(t=>fmt(t)).join(' · ') + '</span> · <span class="s">الوقف: ' + fmt(s.entry.stop) + '</span></div>';
+  }
+  return h;
+}
+function render() {
+  const list = (DATA.signals || []).filter(s =>
+    (filter.market==='ALL' || s.market===filter.market) &&
+    (filter.tf==='ALL' || s.tf===filter.tf) &&
+    (filter.type==='ALL' || s.type===filter.type));
+  document.getElementById('count').textContent = 'الإشارات الظاهرة: ' + list.length + ' من ' + (DATA.signals||[]).length;
+  document.getElementById('empty').style.display = list.length ? 'none' : 'block';
+  document.getElementById('grid').innerHTML = list.map((s,i) => {
+    const title = s.market==='SA' && s.symbol!=='TASI' ? s.name + ' ' + s.symbol : s.symbol;
+    const cls = s.changePct >= 0 ? 'up' : 'down';
+    return '<div class="card" data-market="'+s.market+'" data-symbol="'+s.symbol+'" data-tf="'+s.tf+'">' +
+      '<div class="top"><div class="sym">'+title+'</div><div class="badge">'+TYPE_LABEL[s.type]+'</div></div>' +
+      '<div class="meta">' + (s.market==='US'?'🇺🇸 الأمريكي':'🇸🇦 السعودي') + ' · فريم ' + s.tfLabel +
+      ' · إغلاق الشمعة ' + riyadhTime(s.closeTime) + ' بتوقيت الرياض<br>' +
+      'السعر: <b>'+fmt(s.price)+'</b> <span class="'+cls+'">('+(s.changePct>=0?'+':'')+fmt(s.changePct)+'%)</span>' +
+      (s.compliance ? ' · الشرعية: ' + s.compliance : '') + '</div>' +
+      levelsHtml(s) +
+      '<div class="meta">اضغط لعرض الشارت</div>' +
+      '<div class="chartbox"><canvas width="640" height="260"></canvas><div class="meta chartmeta"></div></div>' +
+      '</div>';
+  }).join('');
+  document.querySelectorAll('.card').forEach(card => {
+    card.addEventListener('click', () => toggleChart(card));
+  });
+}
+async function toggleChart(card) {
+  const box = card.querySelector('.chartbox');
+  if (box.style.display === 'block') { box.style.display='none'; return; }
+  box.style.display = 'block';
+  const meta = card.querySelector('.chartmeta');
+  meta.textContent = 'جارٍ تحميل الشارت…';
+  try {
+    const q = new URLSearchParams({ market: card.dataset.market, symbol: card.dataset.symbol, tf: card.dataset.tf });
+    const r = await fetch('/api/chart?' + q);
+    const d = await r.json();
+    drawChart(card.querySelector('canvas'), d);
+    let txt = d.name + ' · ' + d.tfLabel + ' · السعر ' + fmt(d.price);
+    if (d.entry) txt += ' · منطقة الدخول ' + fmt(d.entry.zoneBottom) + '–' + fmt(d.entry.zoneTop) + ' · الوقف ' + fmt(d.entry.stop);
+    meta.textContent = txt;
+  } catch(e) { meta.textContent = 'تعذر تحميل الشارت'; }
+}
+function drawChart(cv, d) {
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, pad = 8;
+  ctx.clearRect(0,0,W,H);
+  const bars = d.bars || [];
+  if (!bars.length) return;
+  let lo = Math.min.apply(null, bars.map(b=>b.l)), hi = Math.max.apply(null, bars.map(b=>b.h));
+  const levels = [];
+  if (d.entry) { levels.push({v:d.entry.zoneTop,c:'#6fd3ff',label:'منطقة الدخول'}); levels.push({v:d.entry.zoneBottom,c:'#6fd3ff',label:''});
+    d.entry.targets.forEach((t,i)=>levels.push({v:t,c:'#ffd54d',label:'هدف '+(i+1)}));
+    levels.push({v:d.entry.stop,c:'#ff5c5c',label:'الوقف'}); }
+  if (d.gammaLines) {
+    if (d.gammaLines.magnet) levels.push({v:d.gammaLines.magnet,c:'#c9a7ff',label:'مغناطيس'});
+    if (d.gammaLines.above) levels.push({v:d.gammaLines.above,c:'#8be9a8',label:'هدف فوق'});
+    if (d.gammaLines.below) levels.push({v:d.gammaLines.below,c:'#ff9d9d',label:'هدف تحت'});
+  }
+  levels.forEach(l => { if (l.v>lo*0.85 && l.v<hi*1.15) { hi=Math.max(hi,l.v); lo=Math.min(lo,l.v); } });
+  const y = v => H - pad - (v - lo) / (hi - lo || 1) * (H - pad*2);
+  const bw = (W - pad*2) / bars.length;
+  bars.forEach((b,i) => {
+    const x = pad + i*bw + bw*0.2, w = Math.max(2, bw*0.6);
+    ctx.strokeStyle = ctx.fillStyle = b.c >= b.o ? '#2ecc71' : '#ff5c5c';
+    ctx.beginPath(); ctx.moveTo(x+w/2, y(b.h)); ctx.lineTo(x+w/2, y(b.l)); ctx.stroke();
+    const top = y(Math.max(b.o,b.c)), bot = y(Math.min(b.o,b.c));
+    ctx.fillRect(x, top, w, Math.max(2, bot-top));
+  });
+  ctx.font = '12px system-ui'; ctx.textAlign = 'right';
+  levels.forEach(l => {
+    if (l.v < lo || l.v > hi) return;
+    ctx.strokeStyle = l.c; ctx.setLineDash([5,4]);
+    ctx.beginPath(); ctx.moveTo(pad, y(l.v)); ctx.lineTo(W-pad, y(l.v)); ctx.stroke();
+    ctx.setLineDash([]); ctx.fillStyle = l.c;
+    if (l.label) ctx.fillText(l.label + ' ' + fmt(l.v), W-pad-4, y(l.v)-4);
+  });
+}
+function bindFilters(id, key) {
+  document.querySelectorAll('#'+id+' button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#'+id+' button').forEach(b=>b.classList.remove('active'));
+      btn.classList.add('active');
+      filter[key] = btn.dataset.v;
+      render();
+    });
+  });
+}
+bindFilters('marketFilters','market'); bindFilters('tfFilters','tf'); bindFilters('typeFilters','type');
+async function load() {
+  try {
+    const r = await fetch('/api/dashboard');
+    DATA = await r.json();
+    renderUsage(DATA.usage); renderPulse(DATA.pulse); renderGamma(DATA.gamma); render();
+    const st = document.getElementById('status');
+    if (DATA.scanning) {
+      const p = DATA.progress;
+      st.textContent = 'جارٍ المسح' + (p ? ' (' + p.done + ' من ' + p.total + ')' : '') + '… الإشارات المعروضة من آخر مسح مكتمل';
+    } else if (DATA.lastRefresh) {
+      st.textContent = 'آخر مسح: ' + riyadhTime(DATA.lastRefresh) + ' بتوقيت الرياض · يمسح ' + DATA.symbolsCount + ' رمزًا كل 5 دقائق · إشارات الشموع المغلقة فقط';
+    }
+  } catch(e) {
+    document.getElementById('status').textContent = 'تعذر تحميل البيانات، أعد المحاولة بعد قليل';
+  }
+}
+document.getElementById('refreshBtn').addEventListener('click', async () => {
+  try { await fetch('/api/refresh', { method:'POST' }); } catch(e) {}
+  load();
+});
+postVisit(); load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
