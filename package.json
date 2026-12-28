@@ -1,0 +1,1 @@
+{"description":"فلتر مطور إعصار الموجة — موقع مستقل يمسح الأسهم الأمريكية والسعودية ويعرض إشارات المؤشر بعد إغلاق الشمعة","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"wave-tornado-filter","scripts":{"start":"node server.js"},"version":"1.0.0"}

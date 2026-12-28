@@ -1,0 +1,545 @@
+'use strict';
+/* فلتر مطور إعصار الموجة — نسخة مستقلة للاستضافة الخارجية
+   Node.js >= 18، بدون أي مكتبات خارجية. الإشارات من الشموع المغلقة فقط. */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 3000;
+const ROOT = __dirname;
+const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
+const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
+const SCAN_LIMIT = parseInt(process.env.SCAN_LIMIT || '0', 10); // للاختبار المحلي فقط
+
+let SYMBOLS = [], ALL_SYMBOLS = [];
+try { ALL_SYMBOLS = JSON.parse(fs.readFileSync(path.join(ROOT, 'symbols.json'), 'utf8')); SYMBOLS = ALL_SYMBOLS; } catch (e) { console.error('symbols.json:', e.message); }
+if (SCAN_LIMIT > 0) {
+  const us = SYMBOLS.filter(s => s.market === 'US').slice(0, SCAN_LIMIT);
+  const sa = SYMBOLS.filter(s => s.market === 'SA').slice(0, SCAN_LIMIT);
+  SYMBOLS = us.concat(sa);
+}
+
+/* ---------- حالة محفوظة ---------- */
+let state = { usage: { totalOpens: 0, users: {}, days: {} }, dashboard: null, gamma: null };
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
+try { state = Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch (e) {}
+let saveTimer = null;
+function saveState() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { fs.writeFileSync(STATE_FILE, JSON.stringify(state)); } catch (e) { console.error('save:', e.message); }
+  }, 500);
+}
+function riyadhNow() { return new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Riyadh' })); }
+function todayKey() {
+  const d = riyadhNow();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function usageView() {
+  const day = state.usage.days[todayKey()] || { opens: 0, users: {} };
+  return { totalOpens: state.usage.totalOpens, users: Object.keys(state.usage.users).length, todayOpens: day.opens, todayUsers: Object.keys(day.users).length };
+}
+function recordVisit(deviceId) {
+  const id = String(deviceId || 'anonymous').slice(0, 80);
+  const t = todayKey();
+  if (!state.usage.days[t]) state.usage.days[t] = { opens: 0, users: {} };
+  state.usage.totalOpens++; state.usage.users[id] = true;
+  state.usage.days[t].opens++; state.usage.days[t].users[id] = true;
+  const keys = Object.keys(state.usage.days).sort();
+  while (keys.length > 60) delete state.usage.days[keys.shift()];
+  saveState();
+  return usageView();
+}
+
+/* ---------- جلب ---------- */
+async function fetchText(url, ms, headers) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms || 15000);
+  try {
+    const r = await fetch(url, { headers: Object.assign({ 'User-Agent': UA }, headers || {}), signal: ctrl.signal, redirect: 'follow' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.text();
+  } finally { clearTimeout(t); }
+}
+async function fetchJson(url, ms, headers) { return JSON.parse(await fetchText(url, ms, headers)); }
+
+const TF = {
+  '1d': { label: 'يومي', range: '1y', interval: '1d', durSec: 86400 },
+  '60m': { label: 'ساعة', range: '2mo', interval: '60m', durSec: 3600 },
+  '15m': { label: '15 دقيقة', range: '15d', interval: '15m', durSec: 900 }
+};
+function yahooSymbol(s) { return s.yahoo || (s.market === 'SA' ? s.symbol + '.SR' : s.symbol); }
+
+async function fetchBars(sym, tfKey) {
+  const tf = TF[tfKey];
+  const pre = sym.market === 'US' && tfKey !== '1d' ? '&includePrePost=true' : '';
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' +
+    encodeURIComponent(yahooSymbol(sym)) + '?range=' + tf.range + '&interval=' + tf.interval + pre;
+  const j = await fetchJson(url, 15000);
+  const res = j && j.chart && j.chart.result && j.chart.result[0];
+  if (!res || !res.timestamp) return null;
+  const q = res.indicators.quote[0];
+  const rows = [];
+  for (let i = 0; i < res.timestamp.length; i++) {
+    const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume[i];
+    if (o == null || h == null || l == null || c == null) continue;
+    if (h === l && o === c && (v || 0) === 0 && sym.symbol !== 'SPX' && sym.symbol !== 'TASI') continue; // شمعة مسطحة شاذة
+    rows.push({ t: res.timestamp[i], o, h, l, c, v: v || 0 });
+  }
+  // الشموع المغلقة فقط: حذف الشمعة الجارية
+  const nowSec = Math.floor(Date.now() / 1000);
+  while (rows.length && tfKey !== '1d' && rows[rows.length - 1].t + tf.durSec > nowSec) rows.pop();
+  if (tfKey === '1d' && rows.length) {
+    // حذف شمعة اليوم إذا الجلسة لم تغلق بعد
+    const tz = sym.market === 'US' ? 'America/New_York' : 'Asia/Riyadh';
+    const closeHour = sym.market === 'US' ? 16 : 15;
+    const last = rows[rows.length - 1];
+    const barDay = new Date(last.t * 1000).toLocaleDateString('en-CA', { timeZone: tz });
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: tz });
+    const hourNow = parseInt(new Date().toLocaleString('en-US', { timeZone: tz, hour: 'numeric', hour12: false }), 10);
+    if (barDay === today && hourNow < closeHour) rows.pop();
+  }
+  const meta = res.meta || {};
+  return { rows, price: meta.regularMarketPrice || (rows.length ? rows[rows.length - 1].c : null) };
+}
+
+/* ---------- حسابات المؤشر ---------- */
+function emaSeries(xs, n) {
+  const a = 2 / (n + 1), out = [];
+  let e = null;
+  for (const x of xs) { e = e === null ? x : a * x + (1 - a) * e; out.push(e); }
+  return out;
+}
+function smaAt(xs, n, i) {
+  if (i + 1 < n) return null;
+  let s = 0; for (let k = i - n + 1; k <= i; k++) s += xs[k];
+  return s / n;
+}
+function stdevAt(xs, n, i) {
+  const m = smaAt(xs, n, i); if (m === null) return null;
+  let s = 0; for (let k = i - n + 1; k <= i; k++) s += (xs[k] - m) * (xs[k] - m);
+  return Math.sqrt(s / n);
+}
+function rsi14(closes) {
+  if (closes.length < 15) return null;
+  let gain = 0, loss = 0;
+  for (let i = closes.length - 14; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) gain += d; else loss -= d;
+  }
+  if (loss === 0) return 100;
+  return 100 - 100 / (1 + (gain / 14) / (loss / 14));
+}
+const r2 = x => x == null ? null : Math.round(x * 100) / 100;
+
+function analyze(rows, tfKey, market) {
+  const n = rows.length;
+  if (n < 80) return null;
+  const O = rows.map(r => r.o), H = rows.map(r => r.h), L = rows.map(r => r.l),
+        C = rows.map(r => r.c), V = rows.map(r => r.v), T = rows.map(r => r.t);
+  const last = n - 1;
+  const signals = [];
+
+  /* Heikin Ashi + ATR */
+  const haC = rows.map(r => (r.o + r.h + r.l + r.c) / 4);
+  const haO = [ (O[0] + C[0]) / 2 ];
+  for (let i = 1; i < n; i++) haO.push((haO[i - 1] + haC[i - 1]) / 2);
+  const haH = rows.map((r, i) => Math.max(r.h, haO[i], haC[i]));
+  const haL = rows.map((r, i) => Math.min(r.l, haO[i], haC[i]));
+  const atr = new Array(n).fill(null);
+  let a = null;
+  for (let i = 0; i < n; i++) {
+    const tr = i === 0 ? haH[0] - haL[0]
+      : Math.max(haH[i] - haL[i], Math.abs(haH[i] - haC[i - 1]), Math.abs(haL[i] - haC[i - 1]));
+    a = a === null ? tr : (a * 19 + tr) / 20;
+    if (i >= 19) atr[i] = a;
+  }
+  /* شمعة الإعصار */
+  const drLen = 20, weights = Array.from({ length: drLen }, (_, i) => i + 1);
+  const wsum = weights.reduce((x, y) => x + y, 0);
+  const bbw = new Array(n).fill(null), sqz = new Array(n).fill(false);
+  for (let i = drLen - 1; i < n; i++) {
+    let basis = 0;
+    for (let k = 0; k < drLen; k++) basis += haC[i - drLen + 1 + k] * weights[k];
+    basis /= wsum;
+    const dev = 2.5 * (stdevAt(haC, drLen, i) || 0);
+    const up = basis + dev, lo = basis - dev;
+    bbw[i] = basis ? (up - lo) / basis : 0;
+    if (atr[i] !== null) sqz[i] = up < basis + 0.5 * atr[i] && lo > basis - 0.5 * atr[i];
+  }
+  const expan = new Array(n).fill(false), contra = new Array(n).fill(false);
+  let runMax = -1;
+  for (let i = 0; i < n; i++) {
+    if (bbw[i] === null) continue;
+    runMax = Math.max(runMax, bbw[i]);
+    expan[i] = bbw[i] >= runMax;
+    const w = bbw.slice(Math.max(0, i - 199), i + 1).filter(x => x !== null);
+    contra[i] = w.length >= 200 && bbw[i] <= Math.min.apply(null, w);
+  }
+  const tornadoAt = i => i > 0 && ((expan[i - 1] && !expan[i]) || (contra[i - 1] && !contra[i]) || (sqz[i - 1] && !sqz[i]));
+  if (tornadoAt(last)) signals.push({ type: 'tornado' });
+
+  /* الشمعة البيضاء (تظهر للسعودي) */
+  if (market === 'SA' && last >= 12) {
+    const i = last;
+    const support = Math.min.apply(null, L.slice(i - 11, i - 1));
+    if (O[i] < L[i - 1] && C[i] > O[i] && C[i] >= L[i - 1] && L[i] <= support && C[i] > support) {
+      signals.push({ type: 'white' });
+    }
+  }
+
+  /* منطقة الدخول */
+  const ma = emaSeries(C, 40);
+  const fast = emaSeries(C, 12), slow = emaSeries(C, 26);
+  const macd = fast.map((f, i) => f - slow[i]);
+  const sig = emaSeries(macd, 9);
+  const pct = tfKey === '1d' ? [1.05, 1.10, 1.18] : [1.01, 1.019, 1.033];
+  let trade = false, targetsHit = 0, waitingMa = false, maBroken = false,
+      zoneBroken = false, stopTrig = false, waitingMacd = false, pend = null, active = null;
+  function swingLow(i) {
+    for (let k = 1; k < 16; k++) {
+      const j = i - k;
+      if (j - 1 < 0) break;
+      if (L[j] < L[j + 1] && L[j] < L[j - 1] && L[j] < L[i]) return L[j];
+    }
+    return null;
+  }
+  for (let i = 45; i < n; i++) {
+    const maBreak = H[i] > ma[i] && L[i] <= ma[i];
+    const macdBull = macd[i] > sig[i];
+    const macdCross = macd[i] > sig[i] && macd[i - 1] <= sig[i - 1];
+    if (trade && active && i > active.bar) {
+      if (H[i] >= active.t3) targetsHit = 3;
+      else if (H[i] >= active.t2) targetsHit = Math.max(targetsHit, 2);
+      else if (H[i] >= active.t1) targetsHit = Math.max(targetsHit, 1);
+      if (C[i] < active.stop) {
+        trade = false; targetsHit = 0; waitingMa = maBroken = zoneBroken = waitingMacd = false;
+        stopTrig = true; active = null; pend = null;
+      } else {
+        if (targetsHit >= 2 && C[i] < ma[i]) { waitingMa = true; maBroken = true; }
+        if (C[i] < active.boxBottom) zoneBroken = true;
+      }
+    }
+    const base = maBreak && ((!trade && !waitingMa && !zoneBroken && !stopTrig) || (waitingMa && maBroken) || zoneBroken || stopTrig);
+    if (base && !macdBull && !waitingMacd) {
+      pend = { bar: i, boxTop: ma[i], boxBottom: L[i], swing: swingLow(i) };
+      waitingMacd = true;
+    }
+    const direct = base && macdBull;
+    const delayed = waitingMacd && macdCross;
+    if (direct || delayed) {
+      const useP = delayed && !direct && pend;
+      const boxTop = useP ? pend.boxTop : ma[i];
+      const boxBot = useP ? pend.boxBottom : L[i];
+      const swing = useP ? pend.swing : swingLow(i);
+      let ref = boxBot;
+      if (swing && swing < boxBot && (boxBot - swing) / boxBot * 100 <= 5.0) ref = swing;
+      const stop = Math.min(ref, boxBot) * (1 - 0.002);
+      active = { bar: useP ? pend.bar : i, stop, boxTop, boxBottom: boxBot,
+                 t1: boxTop * pct[0], t2: boxTop * pct[1], t3: boxTop * pct[2] };
+      trade = true; targetsHit = 0;
+      waitingMa = maBroken = zoneBroken = stopTrig = waitingMacd = false;
+      pend = null;
+    }
+  }
+  let entry = null;
+  if (trade && active && targetsHit === 0) {
+    entry = { zoneTop: r2(active.boxTop), zoneBottom: r2(active.boxBottom), stop: r2(active.stop),
+              targets: [r2(active.t1), r2(active.t2), r2(active.t3)], barTime: T[active.bar] };
+    // تظهر فقط إذا السعر الحالي داخل المنطقة وفوق الوقف ودون الهدف الأول
+    if (C[last] <= active.boxTop && C[last] >= active.boxBottom && C[last] > active.stop && C[last] < active.t1) {
+      signals.push({ type: 'entry' });
+    }
+  }
+
+  /* اختراق ترند القمم */
+  const peaks = [];
+  for (let i = 3; i < last - 2; i++) {
+    if (H[i] >= H[i - 1] && H[i] >= H[i - 2] && H[i] >= H[i - 3] &&
+        H[i] > H[i + 1] && H[i] > H[i + 2] && H[i] > H[i + 3]) peaks.push(i);
+  }
+  let trend = null;
+  if (peaks.length >= 2) {
+    const p2 = peaks[peaks.length - 1];
+    let p1 = null;
+    for (let k = peaks.length - 2; k >= 0; k--) { if (p2 - peaks[k] >= 5) { p1 = peaks[k]; break; } }
+    if (p1 !== null) {
+      const slope = (H[p2] - H[p1]) / (p2 - p1);
+      const lineAt = i => H[p1] + slope * (i - p1);
+      trend = { p1: { t: T[p1], price: r2(H[p1]) }, p2: { t: T[p2], price: r2(H[p2]) }, lineNow: r2(lineAt(last)) };
+      const gapAbove = L[last] > lineAt(last);
+      const dailyGuard = tfKey === '1d' && slope < 0 && lineAt(last) < H[p2] * 0.98;
+      if (!gapAbove && !dailyGuard && C[last - 1] <= lineAt(last - 1) && C[last] > lineAt(last)) {
+        signals.push({ type: 'breakout' });
+      }
+    }
+  }
+
+  /* سحب السيولة: تأكيد بإغلاق فوق قمة شمعة السحب */
+  if (tfKey !== '15m' || market === 'SA') {
+    const i = last, s = last - 1;
+    if (s >= 21) {
+      const support = Math.min.apply(null, L.slice(s - 20, s));
+      const volAvg = smaAt(V, 20, s) || 0;
+      const swept = L[s] < support && C[s] > support && (volAvg === 0 || V[s] >= volAvg * 0.8);
+      if (swept && C[i] > H[s]) signals.push({ type: 'sweep', sweptSupport: r2(support) });
+    }
+  }
+
+  /* فيبو الكول */
+  const win = Math.min(80, last);
+  let loIdx = last - win;
+  for (let i = last - win; i <= last; i++) if (L[i] < L[loIdx]) loIdx = i;
+  let hiIdx = loIdx;
+  for (let i = loIdx; i <= last; i++) if (H[i] > H[hiIdx]) hiIdx = i;
+  let fib = null;
+  if (hiIdx > loIdx && H[hiIdx] > L[loIdx]) {
+    const lo = L[loIdx], hi = H[hiIdx], range = hi - lo;
+    const lvl = r => lo + r * range;
+    fib = { low: r2(lo), high: r2(hi), level382: r2(lvl(0.382)),
+            targets: [r2(lvl(0.786)), r2(lvl(1.0)), r2(lvl(1.272)), r2(lvl(1.618))], stop: r2(lo) };
+    if (C[last - 1] <= lvl(0.382) && C[last] > lvl(0.382) && H[last] < lvl(0.786)) {
+      const ema20 = emaSeries(C, 20)[last];
+      const volAvg = smaAt(V, 20, last) || 0;
+      let score = 0;
+      const rsi = rsi14(C);
+      if (rsi !== null && rsi > 50) score++;
+      if (volAvg > 0 && V[last] > volAvg) score++;
+      if (C[last] > ema20) score++;
+      if (macd[last] > sig[last]) score++;
+      signals.push({ type: 'fib', momentum: score });
+    }
+  }
+
+  return { signals, entry, trend, fib, close: C[last], prevClose: C[last - 1], barTime: T[last] };
+}
+
+/* ---------- نبض السوق والجاما ---------- */
+async function fetchPulse() {
+  const items = [
+    { key: 'SPX500', yahoo: '^GSPC' }, { key: 'QQQ', yahoo: 'QQQ' },
+    { key: 'NAS100', yahoo: '^NDX' }, { key: 'BTC', yahoo: 'BTC-USD' },
+    { key: 'TASI', yahoo: '^TASI.SR' }
+  ];
+  const out = {};
+  await Promise.all(items.map(async it => {
+    try {
+      const j = await fetchJson('https://query1.finance.yahoo.com/v8/finance/chart/' +
+        encodeURIComponent(it.yahoo) + '?range=5d&interval=1d', 15000);
+      const res = j.chart.result[0];
+      const closes = (res.indicators.quote[0].close || []).filter(v => v != null);
+      const meta = res.meta || {};
+      const price = meta.regularMarketPrice || closes[closes.length - 1];
+      const prev = closes.length > 1 ? closes[closes.length - 2] : (meta.chartPreviousClose || meta.previousClose);
+      out[it.key] = { price: r2(price), changePct: prev ? r2((price - prev) / prev * 100) : null };
+    } catch (e) { out[it.key] = null; }
+  }));
+  return out;
+}
+
+let gammaAt = 0;
+async function fetchGamma(force) {
+  if (!force && state.gamma && Date.now() - gammaAt < 15 * 60 * 1000) return state.gamma;
+  try {
+    const j = await fetchJson('https://cdn.cboe.com/api/global/delayed_quotes/options/_SPX.json', 60000,
+      { Referer: 'https://www.cboe.com/' });
+    const spot = j.data.current_price;
+    const today = new Date();
+    const byStrike = {};
+    let nearest = null;
+    for (const o of j.data.options) {
+      const m = o.option.match(/^SPXW?(\d{6})([CP])(\d{8})$/);
+      if (!m) continue;
+      const exp = '20' + m[1].slice(0, 2) + '-' + m[1].slice(2, 4) + '-' + m[1].slice(4, 6);
+      if (new Date(exp + 'T23:59:59') < today) continue;
+      if (!nearest || exp < nearest) nearest = exp;
+    }
+    for (const o of j.data.options) {
+      const m = o.option.match(/^SPXW?(\d{6})([CP])(\d{8})$/);
+      if (!m) continue;
+      const exp = '20' + m[1].slice(0, 2) + '-' + m[1].slice(2, 4) + '-' + m[1].slice(4, 6);
+      if (exp !== nearest) continue;
+      const strike = parseInt(m[3], 10) / 1000;
+      if (Math.abs(strike - spot) / spot > 0.12) continue;
+      const gex = (o.gamma || 0) * (o.open_interest || 0) * 100 * spot * spot * 0.01;
+      byStrike[strike] = (byStrike[strike] || 0) + (m[2] === 'C' ? gex : -gex);
+    }
+    const strikes = Object.keys(byStrike).map(Number).sort((x, y) => x - y);
+    if (!strikes.length) throw new Error('no gamma strikes');
+    let magnet = strikes[0];
+    for (const s of strikes) if (Math.abs(byStrike[s]) > Math.abs(byStrike[magnet])) magnet = s;
+    let cum = 0, flip = null;
+    for (const s of strikes) {
+      const before = cum; cum += byStrike[s];
+      if (before !== 0 && Math.sign(before) !== Math.sign(cum)) { flip = s; break; }
+    }
+    const above = strikes.filter(s => s > spot).sort((x, y) => Math.abs(byStrike[y]) - Math.abs(byStrike[x]))[0] || null;
+    const below = strikes.filter(s => s < spot).sort((x, y) => Math.abs(byStrike[y]) - Math.abs(byStrike[x]))[0] || null;
+    const top = strikes.slice().sort((x, y) => Math.abs(byStrike[y]) - Math.abs(byStrike[x])).slice(0, 8)
+      .map(s => ({ strike: s, gex: Math.round(byStrike[s] / 1e6) }));
+    state.gamma = { spot: r2(spot), expiry: nearest, magnet, flip, targetAbove: above, targetBelow: below,
+                    top, source: 'CBOE (متأخر)', readingAt: new Date().toISOString() };
+    gammaAt = Date.now();
+    saveState();
+  } catch (e) { console.error('gamma failed:', e.message); }
+  return state.gamma;
+}
+
+/* ---------- المسح ---------- */
+let scanning = false, lastScanAt = 0, scanProgress = null;
+async function pool(items, workers, fn) {
+  const queue = items.slice();
+  let done = 0;
+  async function worker() {
+    while (queue.length) {
+      const it = queue.shift();
+      try { await fn(it); } catch (e) { /* رمز واحد فاشل لا يوقف المسح */ }
+      done++;
+      if (scanProgress) scanProgress.done = done;
+    }
+  }
+  await Promise.all(Array.from({ length: workers }, worker));
+}
+
+async function scan(force) {
+  if (scanning) return state.dashboard;
+  if (!force && Date.now() - lastScanAt < 4 * 60 * 1000) return state.dashboard;
+  scanning = true;
+  const started = Date.now();
+  try {
+    const jobs = [];
+    for (const s of SYMBOLS) {
+      jobs.push({ sym: s, tf: '1d' });
+      jobs.push({ sym: s, tf: '60m' });
+      if (s.market === 'US') jobs.push({ sym: s, tf: '15m' });
+    }
+    scanProgress = { total: jobs.length, done: 0 };
+    const signals = [];
+    const counts = {};
+    await pool(jobs, 32, async job => {
+      const data = await fetchBars(job.sym, job.tf);
+      if (!data || data.rows.length < 80) return;
+      const res = analyze(data.rows, job.tf, job.sym.market);
+      if (!res || !res.signals.length) return;
+      for (const sig of res.signals) {
+        // قواعد العرض: سحب السيولة الأمريكي يومي/ساعة فقط، لا شمعة بيضاء للأمريكي
+        if (job.sym.market === 'US' && sig.type === 'sweep' && job.tf === '15m') continue;
+        if (job.sym.market === 'US' && sig.type === 'white') continue;
+        const key = job.sym.market + '|' + job.tf + '|' + sig.type;
+        counts[key] = (counts[key] || 0) + 1;
+        signals.push({
+          market: job.sym.market, symbol: job.sym.symbol, name: job.sym.name,
+          tf: job.tf, tfLabel: TF[job.tf].label, type: sig.type,
+          price: r2(data.price || res.close),
+          changePct: res.prevClose ? r2((res.close - res.prevClose) / res.prevClose * 100) : null,
+          barTime: res.barTime,
+          closeTime: new Date((res.barTime + TF[job.tf].durSec) * 1000).toISOString(),
+          entry: res.entry, trend: res.trend, fib: res.fib,
+          momentum: sig.momentum != null ? sig.momentum : null,
+          sweptSupport: sig.sweptSupport != null ? sig.sweptSupport : null,
+          compliance: (job.sym.symbol === 'SPX' || job.sym.symbol === 'TASI') ? null : 'غير مؤكدة'
+        });
+      }
+    });
+    const [pulse, gamma] = await Promise.all([fetchPulse(), fetchGamma(false)]);
+    signals.sort((x, y) => y.barTime - x.barTime);
+    state.dashboard = {
+      lastRefresh: new Date().toISOString(),
+      scanSeconds: Math.round((Date.now() - started) / 1000),
+      symbolsCount: SYMBOLS.length,
+      usCount: SYMBOLS.filter(s => s.market === 'US').length,
+      saCount: SYMBOLS.filter(s => s.market === 'SA').length,
+      signals, counts, pulse, gamma
+    };
+    lastScanAt = Date.now();
+    saveState();
+    console.log('scan done:', signals.length, 'signals,', SYMBOLS.length, 'symbols,', state.dashboard.scanSeconds + 's');
+    return state.dashboard;
+  } catch (e) {
+    console.error('scan failed:', e.message);
+    return state.dashboard;
+  } finally { scanning = false; scanProgress = null; }
+}
+setInterval(() => { scan(false); }, 60 * 1000);
+scan(true);
+
+/* ---------- شارت الشركة ---------- */
+async function chartData(market, symbol, tfKey) {
+  const sym = ALL_SYMBOLS.find(s => s.market === market && s.symbol === symbol);
+  if (!sym || !TF[tfKey]) return null;
+  const data = await fetchBars(sym, tfKey);
+  if (!data) return null;
+  const rows = data.rows.slice(-60);
+  const res = analyze(data.rows, tfKey, market);
+  const gamma = state.gamma;
+  let gammaLines = null;
+  if (gamma && market === 'US' && gamma.spot && data.price) {
+    const ratio = data.price / gamma.spot;
+    gammaLines = {
+      magnet: r2(gamma.magnet * ratio),
+      above: gamma.targetAbove ? r2(gamma.targetAbove * ratio) : null,
+      below: gamma.targetBelow ? r2(gamma.targetBelow * ratio) : null
+    };
+  }
+  return {
+    market, symbol, name: sym.name, tf: tfKey, tfLabel: TF[tfKey].label,
+    price: r2(data.price), bars: rows, entry: res ? res.entry : null,
+    trend: res ? res.trend : null, fib: res ? res.fib : null, gammaLines
+  };
+}
+
+/* ---------- خادم الويب ---------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+function sendJson(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+function readBody(req) {
+  return new Promise(resolve => {
+    let data = '';
+    req.on('data', c => { data += c; if (data.length > 100000) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (e) { resolve({}); } });
+    req.on('error', () => resolve({}));
+  });
+}
+let lastManualRefresh = 0;
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  try {
+    if (p === '/health') return sendJson(res, 200, { ok: true, scanning, progress: scanProgress, lastRefresh: state.dashboard && state.dashboard.lastRefresh });
+    if (p === '/api/dashboard' && req.method === 'GET') {
+      if (!state.dashboard && !scanning) scan(true);
+      return sendJson(res, 200, Object.assign({}, state.dashboard || { signals: [], counts: {} },
+        { usage: usageView(), scanning, progress: scanProgress }));
+    }
+    if (p === '/api/visit' && req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { usage: recordVisit(body.deviceId) });
+    }
+    if (p === '/api/refresh' && req.method === 'POST') {
+      if (Date.now() - lastManualRefresh < 60 * 1000) return sendJson(res, 429, { error: 'انتظر دقيقة بين كل تحديث يدوي' });
+      lastManualRefresh = Date.now();
+      scan(true);
+      return sendJson(res, 200, { ok: true, scanning: true });
+    }
+    if (p === '/api/chart' && req.method === 'GET') {
+      const data = await chartData(url.searchParams.get('market'), url.searchParams.get('symbol'), url.searchParams.get('tf') || '60m');
+      if (!data) return sendJson(res, 404, { error: 'غير موجود' });
+      return sendJson(res, 200, data);
+    }
+    const file = p === '/' ? '/index.html' : p;
+    const full = path.join(ROOT, 'public', path.normalize(file).replace(/^(\.\.[/\\])+/, ''));
+    if (!full.startsWith(path.join(ROOT, 'public'))) { res.writeHead(403); return res.end('Forbidden'); }
+    fs.readFile(full, (err, data) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('غير موجود'); }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
+      res.end(data);
+    });
+  } catch (e) {
+    console.error(e);
+    sendJson(res, 500, { error: 'خطأ داخلي' });
+  }
+});
+server.listen(PORT, () => console.log('فلتر مطور إعصار الموجة يعمل على المنفذ', PORT, '— رموز:', SYMBOLS.length));
