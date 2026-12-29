@@ -24,6 +24,11 @@ if (SCAN_LIMIT > 0) {
 let state = { usage: { totalOpens: 0, users: {}, days: {} }, dashboard: null, gamma: null };
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
 try { state = Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); } catch (e) {}
+/* بذرة: آخر مسح مكتمل مضمّن مع المشروع، تظهر فورًا عند أول فتح/بعد نوم الاستضافة
+   بدل قائمة فارغة حتى ينتهي أول مسح كامل، والمسح الجديد يعمل بالخلفية ويستبدلها. */
+if (!state.dashboard) {
+  try { state.dashboard = JSON.parse(fs.readFileSync(path.join(ROOT, 'seed.json'), 'utf8')); } catch (e) {}
+}
 let saveTimer = null;
 function saveState() {
   clearTimeout(saveTimer);
@@ -73,10 +78,18 @@ function yahooSymbol(s) { return s.yahoo || (s.market === 'SA' ? s.symbol + '.SR
 
 async function fetchBars(sym, tfKey) {
   const tf = TF[tfKey];
+  const range = (sym.market === 'SA' && tf.rangeSA) ? tf.rangeSA : tf.range;
   const pre = sym.market === 'US' && tfKey !== '1d' ? '&includePrePost=true' : '';
-  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' +
-    encodeURIComponent(yahooSymbol(sym)) + '?range=' + tf.range + '&interval=' + tf.interval + pre;
-  const j = await fetchJson(url, 15000);
+  const pathQ = '/v8/finance/chart/' + encodeURIComponent(yahooSymbol(sym)) +
+    '?range=' + range + '&interval=' + tf.interval + pre;
+  let j;
+  try {
+    j = await fetchJson('https://query1.finance.yahoo.com' + pathQ, 12000);
+  } catch (e) {
+    // Yahoo يحظر أحيانًا عناوين الاستضافات (429): محاولة ثانية من المضيف البديل بعد انتظار قصير
+    await new Promise(r => setTimeout(r, 700 + Math.random() * 800));
+    j = await fetchJson('https://query2.finance.yahoo.com' + pathQ, 12000);
+  }
   const res = j && j.chart && j.chart.result && j.chart.result[0];
   if (!res || !res.timestamp) return null;
   const q = res.indicators.quote[0];
@@ -170,12 +183,17 @@ function analyze(rows, tfKey, market) {
   }
   const expan = new Array(n).fill(false), contra = new Array(n).fill(false);
   let runMax = -1;
+  const deque = []; // أصغر bbw في آخر 200 شمعة، دون نسخ/مسح النافذة كل مرة
+  let bbwCount = 0;
   for (let i = 0; i < n; i++) {
     if (bbw[i] === null) continue;
+    bbwCount++;
     runMax = Math.max(runMax, bbw[i]);
     expan[i] = bbw[i] >= runMax;
-    const w = bbw.slice(Math.max(0, i - 199), i + 1).filter(x => x !== null);
-    contra[i] = w.length >= 200 && bbw[i] <= Math.min.apply(null, w);
+    while (deque.length && bbw[deque[deque.length - 1]] >= bbw[i]) deque.pop();
+    deque.push(i);
+    while (deque.length && deque[0] <= i - 200) deque.shift();
+    contra[i] = bbwCount >= 200 && bbw[i] <= bbw[deque[0]];
   }
   const tornadoAt = i => i > 0 && ((expan[i - 1] && !expan[i]) || (contra[i - 1] && !contra[i]) || (sqz[i - 1] && !sqz[i]));
   if (tornadoAt(last)) signals.push({ type: 'tornado' });
@@ -387,13 +405,12 @@ async function fetchGamma(force) {
 }
 
 /* ---------- المسح ---------- */
-let scanning = false, lastScanAt = 0, scanProgress = null;
+let scanning = false, lastScanStartAt = 0, scanProgress = null, lastScanStats = null;
 async function pool(items, workers, fn) {
-  const queue = items.slice();
-  let done = 0;
+  let idx = 0, done = 0;
   async function worker() {
-    while (queue.length) {
-      const it = queue.shift();
+    while (idx < items.length) {
+      const it = items[idx++];
       try { await fn(it); } catch (e) { /* رمز واحد فاشل لا يوقف المسح */ }
       done++;
       if (scanProgress) scanProgress.done = done;
@@ -402,11 +419,29 @@ async function pool(items, workers, fn) {
   await Promise.all(Array.from({ length: workers }, worker));
 }
 
-async function scan(force) {
+/* كاش نتيجة كل رمز/فريم لفترة الشمعة الحالية: الشموع المغلقة لا تتغير داخل
+   الشمعة الجارية، فلا داعي لإعادة جلب 2289 طلبًا كل 5 دقائق. يتجدد الكاش
+   بعد إغلاق شمعة جديدة بدقيقتين (مهلة لوصول الشمعة المغلقة لمصدر البيانات). */
+const jobCache = new Map();
+function bucketOf(sym, tfKey) {
+  const nowSec = Math.floor(Date.now() / 1000) - 120;
+  if (tfKey === '15m') return 'q' + Math.floor(nowSec / 900);
+  if (tfKey === '60m') return 'h' + Math.floor(nowSec / 3600);
+  const tz = sym.market === 'US' ? 'America/New_York' : 'Asia/Riyadh';
+  const closeHour = sym.market === 'US' ? 16 : 15;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
+  const g = t => parts.find(x => x.type === t).value;
+  const mins = parseInt(g('hour'), 10) * 60 + parseInt(g('minute'), 10);
+  return 'd' + g('year') + g('month') + g('day') + (mins >= closeHour * 60 + 2 ? 'c' : 'o');
+}
+
+async function scan(force, bypassCache) {
   if (scanning) return state.dashboard;
-  if (!force && Date.now() - lastScanAt < 4 * 60 * 1000) return state.dashboard;
+  if (!force && Date.now() - lastScanStartAt < 5 * 60 * 1000) return state.dashboard;
   scanning = true;
+  lastScanStartAt = Date.now();
   const started = Date.now();
+  const prev = state.dashboard || {};
   try {
     const jobs = [];
     for (const s of SYMBOLS) {
@@ -417,47 +452,95 @@ async function scan(force) {
     scanProgress = { total: jobs.length, done: 0 };
     const signals = [];
     const counts = {};
-    await pool(jobs, 32, async job => {
-      const data = await fetchBars(job.sym, job.tf);
-      if (!data || data.rows.length < 80) return;
-      const res = analyze(data.rows, job.tf, job.sym.market);
-      if (!res || !res.signals.length) return;
-      for (const sig of res.signals) {
-        // قواعد العرض: سحب السيولة الأمريكي يومي/ساعة فقط، لا شمعة بيضاء للأمريكي
-        if (job.sym.market === 'US' && sig.type === 'sweep' && job.tf === '15m') continue;
-        if (job.sym.market === 'US' && sig.type === 'white') continue;
-        const key = job.sym.market + '|' + job.tf + '|' + sig.type;
-        counts[key] = (counts[key] || 0) + 1;
-        signals.push({
-          market: job.sym.market, symbol: job.sym.symbol, name: job.sym.name,
-          tf: job.tf, tfLabel: TF[job.tf].label, type: sig.type,
-          price: r2(data.price || res.close),
-          changePct: res.prevClose ? r2((res.close - res.prevClose) / res.prevClose * 100) : null,
-          barTime: res.barTime,
-          closeTime: new Date((res.barTime + TF[job.tf].durSec) * 1000).toISOString(),
-          entry: res.entry, trend: res.trend, fib: res.fib,
-          momentum: sig.momentum != null ? sig.momentum : null,
-          sweptSupport: sig.sweptSupport != null ? sig.sweptSupport : null,
-          compliance: (job.sym.symbol === 'SPX' || job.sym.symbol === 'TASI') ? null : 'غير مؤكدة'
-        });
-      }
-    });
-    const [pulse, gamma] = await Promise.all([fetchPulse(), fetchGamma(false)]);
-    signals.sort((x, y) => y.barTime - x.barTime);
-    state.dashboard = {
-      lastRefresh: new Date().toISOString(),
-      scanSeconds: Math.round((Date.now() - started) / 1000),
-      symbolsCount: SYMBOLS.length,
-      usCount: SYMBOLS.filter(s => s.market === 'US').length,
-      saCount: SYMBOLS.filter(s => s.market === 'SA').length,
-      signals, counts, pulse, gamma
+    const stats = { ok: 0, failed: 0, cached: 0 };
+    // نبض السوق والجاما بالتوازي مع المسح، ولا يحجبان نشر الإشارات
+    const pulseP = fetchPulse().catch(() => prev.pulse || null);
+    const gammaP = fetchGamma(false).catch(() => state.gamma);
+    let lastPublish = 0;
+    const publish = (partial, pulse, gamma) => {
+      // لا تستبدل آخر مسح مكتمل/البذرة بقائمة جزئية أصغر منها أثناء المسح
+      if (partial && prev.signals && signals.length < prev.signals.length) return;
+      const sorted = signals.slice().sort((x, y) => y.barTime - x.barTime);
+      state.dashboard = {
+        lastRefresh: partial ? (prev.lastRefresh || null) : new Date().toISOString(),
+        seeded: partial ? !!prev.seeded : false,
+        partial: !!partial,
+        scanSeconds: Math.round((Date.now() - started) / 1000),
+        symbolsCount: SYMBOLS.length,
+        usCount: SYMBOLS.filter(s => s.market === 'US').length,
+        saCount: SYMBOLS.filter(s => s.market === 'SA').length,
+        signals: sorted, counts: Object.assign({}, counts),
+        pulse: pulse || prev.pulse || null,
+        gamma: gamma || state.gamma || prev.gamma || null,
+        stats: Object.assign({}, stats)
+      };
     };
-    lastScanAt = Date.now();
-    saveState();
-    console.log('scan done:', signals.length, 'signals,', SYMBOLS.length, 'symbols,', state.dashboard.scanSeconds + 's');
+    const addSignals = list => {
+      for (const sigObj of list) {
+        const key = sigObj.market + '|' + sigObj.tf + '|' + sigObj.type;
+        counts[key] = (counts[key] || 0) + 1;
+        signals.push(sigObj);
+      }
+      // نشر تدريجي: الشركات تظهر تباعًا أثناء المسح بدل انتظار اكتماله كله
+      if (Date.now() - lastPublish > 3000) { lastPublish = Date.now(); publish(true); }
+    };
+    await pool(jobs, 32, async job => {
+      const cacheKey = job.sym.market + '|' + job.sym.symbol + '|' + job.tf;
+      const bucket = bucketOf(job.sym, job.tf);
+      if (!bypassCache) {
+        const hit = jobCache.get(cacheKey);
+        if (hit && hit.bucket === bucket) { stats.cached++; addSignals(hit.list); return; }
+      }
+      let data;
+      try { data = await fetchBars(job.sym, job.tf); }
+      catch (e) { stats.failed++; return; }
+      stats.ok++;
+      const list = [];
+      if (data && data.rows.length >= 80) {
+        const res = analyze(data.rows, job.tf, job.sym.market);
+        if (res) {
+          for (const sig of res.signals) {
+            // قواعد العرض: سحب السيولة الأمريكي يومي/ساعة فقط، لا شمعة بيضاء للأمريكي
+            if (job.sym.market === 'US' && sig.type === 'sweep' && job.tf === '15m') continue;
+            if (job.sym.market === 'US' && sig.type === 'white') continue;
+            list.push({
+              market: job.sym.market, symbol: job.sym.symbol, name: job.sym.name,
+              tf: job.tf, tfLabel: TF[job.tf].label, type: sig.type,
+              price: r2(data.price || res.close),
+              changePct: res.prevClose ? r2((res.close - res.prevClose) / res.prevClose * 100) : null,
+              barTime: res.barTime,
+              closeTime: new Date((res.barTime + TF[job.tf].durSec) * 1000).toISOString(),
+              entry: res.entry, trend: res.trend, fib: res.fib,
+              momentum: sig.momentum != null ? sig.momentum : null,
+              sweptSupport: sig.sweptSupport != null ? sig.sweptSupport : null,
+              compliance: (job.sym.symbol === 'SPX' || job.sym.symbol === 'TASI') ? null : 'غير مؤكدة'
+            });
+          }
+        }
+      }
+      jobCache.set(cacheKey, { bucket, list });
+      addSignals(list);
+    });
+    // لا ننتظر الجاما أكثر من 25 ثانية؛ إن تأخرت تصل بالطلب التالي من state.gamma
+    const [pulse, gamma] = await Promise.all([
+      pulseP,
+      Promise.race([gammaP, new Promise(r => setTimeout(() => r(state.gamma), 25000))])
+    ]);
+    lastScanStats = Object.assign({}, stats);
+    if (signals.length || !prev.signals || !prev.signals.length) {
+      publish(false, pulse, gamma);
+      saveState();
+    } else {
+      // مسح فشل كليًا (حظر مصدر البيانات مثلًا): أبقِ آخر إشارات معروفة ولا تفرّغ الموقع
+      console.error('scan produced no signals, keeping previous dashboard. stats:', JSON.stringify(stats));
+      state.dashboard = prev;
+    }
+    console.log('scan done:', signals.length, 'signals,', SYMBOLS.length, 'symbols,',
+      state.dashboard.scanSeconds + 's', JSON.stringify(stats));
     return state.dashboard;
   } catch (e) {
     console.error('scan failed:', e.message);
+    if (prev.signals) state.dashboard = prev;
     return state.dashboard;
   } finally { scanning = false; scanProgress = null; }
 }
@@ -508,11 +591,12 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
-    if (p === '/health') return sendJson(res, 200, { ok: true, scanning, progress: scanProgress, lastRefresh: state.dashboard && state.dashboard.lastRefresh });
+    if (p === '/health') return sendJson(res, 200, { ok: true, scanning, progress: scanProgress, stats: lastScanStats, signals: state.dashboard && state.dashboard.signals ? state.dashboard.signals.length : 0, lastRefresh: state.dashboard && state.dashboard.lastRefresh });
     if (p === '/api/dashboard' && req.method === 'GET') {
-      if (!state.dashboard && !scanning) scan(true);
+      if (!scanning && Date.now() - lastScanStartAt >= 5 * 60 * 1000) scan(false);
       return sendJson(res, 200, Object.assign({}, state.dashboard || { signals: [], counts: {} },
-        { usage: usageView(), scanning, progress: scanProgress }));
+        { gamma: state.gamma || (state.dashboard && state.dashboard.gamma) || null,
+          usage: usageView(), scanning, progress: scanProgress }));
     }
     if (p === '/api/visit' && req.method === 'POST') {
       const body = await readBody(req);
@@ -521,7 +605,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/refresh' && req.method === 'POST') {
       if (Date.now() - lastManualRefresh < 60 * 1000) return sendJson(res, 429, { error: 'انتظر دقيقة بين كل تحديث يدوي' });
       lastManualRefresh = Date.now();
-      scan(true);
+      scan(true, true); // تحديث يدوي: جلب جديد متجاوزًا الكاش
       return sendJson(res, 200, { ok: true, scanning: true });
     }
     if (p === '/api/chart' && req.method === 'GET') {
