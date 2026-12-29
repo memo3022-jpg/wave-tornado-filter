@@ -144,7 +144,11 @@ function render() {
     (filter.tf==='ALL' || s.tf===filter.tf) &&
     (filter.type==='ALL' || s.type===filter.type));
   document.getElementById('count').textContent = 'الإشارات الظاهرة: ' + list.length + ' من ' + (DATA.signals||[]).length;
-  document.getElementById('empty').style.display = list.length ? 'none' : 'block';
+  const emptyBox = document.getElementById('empty');
+  emptyBox.style.display = list.length ? 'none' : 'block';
+  emptyBox.textContent = DATA.scanning
+    ? 'جارٍ المسح الآن… تظهر الشركات تباعًا خلال ثوانٍ.'
+    : 'لا إشارات مطابقة الآن — الإشارات تظهر بعد إغلاق الشمعة فقط.';
   document.getElementById('grid').innerHTML = list.map((s,i) => {
     const title = s.market==='SA' && s.symbol!=='TASI' ? s.name + ' ' + s.symbol : s.symbol;
     const cls = s.changePct >= 0 ? 'up' : 'down';
@@ -225,7 +229,9 @@ function bindFilters(id, key) {
   });
 }
 bindFilters('marketFilters','market'); bindFilters('tfFilters','tf'); bindFilters('typeFilters','type');
+let loadTimer = null;
 async function load() {
+  clearTimeout(loadTimer);
   try {
     const r = await fetch('/api/dashboard');
     DATA = await r.json();
@@ -233,20 +239,23 @@ async function load() {
     const st = document.getElementById('status');
     if (DATA.scanning) {
       const p = DATA.progress;
-      st.textContent = 'جارٍ المسح' + (p ? ' (' + p.done + ' من ' + p.total + ')' : '') + '… الإشارات المعروضة من آخر مسح مكتمل';
+      const pct = p && p.total ? Math.round(p.done / p.total * 100) : 0;
+      st.textContent = 'جارٍ المسح ' + pct + '%' + (p ? ' (' + p.done + ' من ' + p.total + ')' : '') +
+        '… الشركات تظهر تباعًا' + (DATA.lastRefresh ? '، والمعروض الآن من آخر مسح ' + riyadhTime(DATA.lastRefresh) + ' بتوقيت الرياض' : '');
     } else if (DATA.lastRefresh) {
       st.textContent = 'آخر مسح: ' + riyadhTime(DATA.lastRefresh) + ' بتوقيت الرياض · يمسح ' + DATA.symbolsCount + ' رمزًا كل 5 دقائق · إشارات الشموع المغلقة فقط';
     }
   } catch(e) {
     document.getElementById('status').textContent = 'تعذر تحميل البيانات، أعد المحاولة بعد قليل';
   }
+  // أثناء المسح حدّث كل 4 ثوانٍ لتظهر الشركات تباعًا، وبعد اكتماله كل دقيقة
+  loadTimer = setTimeout(load, DATA.scanning ? 4000 : 60000);
 }
 document.getElementById('refreshBtn').addEventListener('click', async () => {
   try { await fetch('/api/refresh', { method:'POST' }); } catch(e) {}
-  load();
+  loadTimer = setTimeout(load, 1000);
 });
 postVisit(); load();
-setInterval(load, 60000);
 </script>
 </body>
 </html>
