@@ -6,25 +6,31 @@
 <title>فلتر مطور إعصار الموجة 🌪️</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; background:#0b0f17; color:#e8edf5; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; color:#e8edf5; background:radial-gradient(900px 500px at 85% -10%, rgba(91,61,240,.20), transparent 60%), radial-gradient(700px 450px at 10% 0%, rgba(147,51,234,.12), transparent 55%), #0b0f17; min-height:100vh; }
+  body::before { content:"🌪️"; position:fixed; inset:auto -60px -80px auto; font-size:340px; opacity:.045; filter:blur(1px) saturate(1.6); pointer-events:none; z-index:0; transform:rotate(-8deg); }
+  header,.wrap,footer { position:relative; z-index:1; }
   header { padding:18px 16px 8px; text-align:center; }
   h1 { margin:0; font-size:26px; }
   .sub { color:#93a3ba; font-size:13px; margin-top:6px; line-height:1.9; }
   .wrap { max-width:1100px; margin:0 auto; padding:10px 14px 30px; }
   .pulse { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0; }
-  .pcard { background:#121a28; border:1px solid #1e2a3f; border-radius:14px; padding:12px; text-align:center; }
+  .pcard { background:linear-gradient(145deg, rgba(91,61,240,.16), rgba(18,26,40,.72)); border:1px solid rgba(167,139,250,.28); border-radius:14px; padding:12px; text-align:center; backdrop-filter:blur(10px); box-shadow:0 8px 24px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.06); }
   .pcard .k { color:#93a3ba; font-size:12px; }
   .pcard .v { font-size:20px; font-weight:700; margin:4px 0; }
   .up { color:#2ecc71; } .down { color:#ff5c5c; }
-  .gamma { background:#121a28; border:1px solid #1e2a3f; border-radius:14px; padding:14px; margin:10px 0; line-height:2; font-size:14px; }
+  .gamma { background:linear-gradient(145deg, rgba(91,61,240,.15), rgba(18,26,40,.72)); border:1px solid rgba(167,139,250,.30); border-radius:14px; padding:14px; margin:10px 0; line-height:2; font-size:14px; backdrop-filter:blur(10px); box-shadow:0 8px 24px rgba(0,0,0,.25); }
   .gamma b { color:#c9a7ff; }
   .filters { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 6px; justify-content:center; }
-  .filters button { background:#16202f; color:#cfe0f5; border:1px solid #263650; border-radius:999px; padding:8px 16px; font-size:14px; cursor:pointer; }
-  .filters button.active { background:#5b3df0; border-color:#5b3df0; color:#fff; font-weight:700; }
+  .filters button { background:rgba(22,32,47,.72); color:#cfe0f5; border:1px solid rgba(167,139,250,.25); border-radius:999px; padding:8px 16px; font-size:14px; cursor:pointer; backdrop-filter:blur(8px); transition:transform .18s ease, background .25s ease, border-color .25s ease, box-shadow .25s ease; } .filters button:hover { transform:translateY(-1px); border-color:rgba(167,139,250,.55); } .filters button:active { transform:scale(.95); }
+  .filters button.active { background:linear-gradient(135deg,#7c3aed,#5b3df0); border-color:#a78bfa; color:#fff; font-weight:700; box-shadow:0 6px 18px rgba(91,61,240,.45); }
   .count { color:#93a3ba; text-align:center; font-size:13px; margin:8px 0 14px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
-  .card { background:#121a28; border:1px solid #1e2a3f; border-radius:16px; padding:14px; cursor:pointer; }
-  .card:hover { border-color:#35507a; }
+  .card { background:linear-gradient(150deg, rgba(124,58,237,.14), rgba(18,26,40,.74) 55%); border:1px solid rgba(167,139,250,.30); border-radius:16px; padding:14px; cursor:pointer; backdrop-filter:blur(12px); box-shadow:0 10px 28px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.06); transition:transform .2s ease, border-color .25s ease, box-shadow .25s ease; animation:fadeUp .45s ease both; }
+  @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+  .skel { border-radius:16px; padding:14px; border:1px solid rgba(167,139,250,.22); background:linear-gradient(150deg, rgba(124,58,237,.12), rgba(18,26,40,.7)); backdrop-filter:blur(12px); }
+  .skel .bar { height:14px; border-radius:8px; margin:10px 0; background:linear-gradient(90deg, rgba(167,139,250,.14) 25%, rgba(167,139,250,.34) 50%, rgba(167,139,250,.14) 75%); background-size:200% 100%; animation:shimmer 1.3s infinite; }
+  @keyframes shimmer { from { background-position:200% 0; } to { background-position:-200% 0; } }
+  .card:hover { border-color:rgba(167,139,250,.65); transform:translateY(-2px); box-shadow:0 14px 34px rgba(91,61,240,.30); }
   .card .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .sym { font-size:19px; font-weight:800; }
   .badge { font-size:12px; padding:4px 10px; border-radius:999px; background:#241a45; color:#c9a7ff; white-space:nowrap; }
@@ -38,14 +44,14 @@
   .sig { color:#e8edf5; font-weight:700; font-size:15px; }
   .search { text-align:center; margin:12px 0 2px; }
   .search input { background:#16202f; color:#e8edf5; border:1px solid #263650; border-radius:999px; padding:9px 18px; font-size:15px; width:min(420px,90%); text-align:center; }
-  .card.pinned { border-color:#5b3df0; }
-  #refreshBtn { background:#16202f; color:#cfe0f5; border:1px solid #263650; border-radius:999px; padding:7px 18px; cursor:pointer; font-size:13px; }
+  .card.pinned { border:2px solid #a78bfa; box-shadow:0 0 0 1px rgba(167,139,250,.35), 0 12px 34px rgba(124,58,237,.45); background:linear-gradient(150deg, rgba(124,58,237,.26), rgba(18,26,40,.78) 60%); }
+  #refreshBtn { background:rgba(22,32,47,.72); color:#cfe0f5; border:1px solid rgba(167,139,250,.35); border-radius:999px; padding:7px 18px; cursor:pointer; font-size:13px; transition:transform .18s ease, box-shadow .25s ease; } #refreshBtn:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(91,61,240,.4); } #refreshBtn:active { transform:scale(.95); }
 </style>
 </head>
 <body>
 <header>
   <h1>🌪️ فلتر مطور إعصار الموجة</h1>
-  <div class="sub" id="status">جارٍ تحميل الإشارات…</div>
+  <div class="sub" id="status"></div>
   <div class="sub" id="usage"></div>
   <div style="margin-top:8px"><button id="refreshBtn">🔄 تحديث المسح</button></div>
 </header>
@@ -77,7 +83,7 @@
     <button data-v="divBear">دايفر ماكد سلبي</button>
   </div>
   <div class="count" id="count"></div>
-  <div class="grid" id="grid"></div>
+  <div class="grid" id="grid"><div class="skel"><div class="bar" style="width:45%"></div><div class="bar" style="width:85%"></div><div class="bar" style="width:65%"></div><div class="bar" style="width:75%"></div></div><div class="skel"><div class="bar" style="width:45%"></div><div class="bar" style="width:85%"></div><div class="bar" style="width:65%"></div><div class="bar" style="width:75%"></div></div><div class="skel"><div class="bar" style="width:45%"></div><div class="bar" style="width:85%"></div><div class="bar" style="width:65%"></div><div class="bar" style="width:75%"></div></div><div class="skel"><div class="bar" style="width:45%"></div><div class="bar" style="width:85%"></div><div class="bar" style="width:65%"></div><div class="bar" style="width:75%"></div></div><div class="skel"><div class="bar" style="width:45%"></div><div class="bar" style="width:85%"></div><div class="bar" style="width:65%"></div><div class="bar" style="width:75%"></div></div><div class="skel"><div class="bar" style="width:45%"></div><div class="bar" style="width:85%"></div><div class="bar" style="width:65%"></div><div class="bar" style="width:75%"></div></div></div>
   <div class="empty" id="empty" style="display:none">لا إشارات مطابقة الآن — الإشارات تظهر بعد إغلاق الشمعة فقط.</div>
 </div>
 <footer>
@@ -146,6 +152,14 @@ function levelsHtml(s) {
   }
   return h;
 }
+const prevNums = new WeakMap();
+function animateNum(el, to) {
+  if (!el) return;
+  const from = prevNums.get(el) || 0; prevNums.set(el, to);
+  const t0 = performance.now(), dur = 600;
+  function step(t) { const k = Math.min(1, (t - t0) / dur); el.textContent = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); }
+  requestAnimationFrame(step);
+}
 function renderCounts() {
   document.querySelectorAll('#typeFilters button').forEach(btn => {
     const t = btn.dataset.v;
@@ -175,8 +189,10 @@ function render() {
     (filter.tf==='ALL' || s.tf===filter.tf) && matchQ(s) &&
     !(DATA.signals || []).some(x => x.symbol===s.symbol && x.tf===s.tf)) : [];
   const list = pinned.concat(signals);
-  document.getElementById('count').textContent = 'الإشارات الظاهرة: ' + signals.length + ' من ' + (DATA.signals||[]).length +
+  const countEl = document.getElementById('count');
+  countEl.innerHTML = 'الإشارات الظاهرة: <b id="countNum">0</b> من ' + (DATA.signals||[]).length +
     (pinned.length ? ' · والمؤشرات المثبتة: ' + pinned.length : '');
+  animateNum(document.getElementById('countNum'), signals.length);
   const emptyBox = document.getElementById('empty');
   emptyBox.style.display = list.length ? 'none' : 'block';
   emptyBox.textContent = DATA.scanning
@@ -185,7 +201,7 @@ function render() {
   document.getElementById('grid').innerHTML = list.map((s,i) => {
     const title = s.market==='SA' && s.symbol!=='TASI' ? s.name + ' ' + s.symbol : s.symbol;
     const cls = s.changePct >= 0 ? 'up' : 'down';
-    return '<div class="card'+(s.pinned?' pinned':'')+'" data-market="'+s.market+'" data-symbol="'+s.symbol+'" data-tf="'+s.tf+'">' +
+    return '<div class="card'+(s.pinned?' pinned':'')+'" style="animation-delay:'+Math.min(i*35,420)+'ms" data-market="'+s.market+'" data-symbol="'+s.symbol+'" data-tf="'+s.tf+'">' +
       '<div class="top"><div class="sym">'+title+'</div><div class="badge">'+TYPE_LABEL[s.type]+(s.divKind?' '+s.divKind:'')+'</div></div>' +
       '<div class="meta">' + (s.market==='US'?'🇺🇸 الأمريكي':'🇸🇦 السعودي') + ' · فريم ' + s.tfLabel +
       ' · إغلاق الشمعة ' + riyadhTime(s.closeTime) + ' بتوقيت الرياض<br>' +
