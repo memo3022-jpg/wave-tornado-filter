@@ -36,6 +36,9 @@
   .empty { text-align:center; color:#93a3ba; padding:40px 10px; line-height:2; }
   footer { text-align:center; color:#93a3ba; font-size:13px; padding:24px 12px 34px; line-height:2.1; }
   .sig { color:#e8edf5; font-weight:700; font-size:15px; }
+  .search { text-align:center; margin:12px 0 2px; }
+  .search input { background:#16202f; color:#e8edf5; border:1px solid #263650; border-radius:999px; padding:9px 18px; font-size:15px; width:min(420px,90%); text-align:center; }
+  .card.pinned { border-color:#5b3df0; }
   #refreshBtn { background:#16202f; color:#cfe0f5; border:1px solid #263650; border-radius:999px; padding:7px 18px; cursor:pointer; font-size:13px; }
 </style>
 </head>
@@ -54,8 +57,10 @@
     <button data-v="US">🇺🇸 الأمريكي</button>
     <button data-v="SA">🇸🇦 السعودي</button>
   </div>
+  <div class="search"><input id="search" type="search" placeholder="ابحث برمز أو اسم شركة…"></div>
   <div class="filters" id="tfFilters">
     <button data-v="ALL" class="active">كل الفريمات</button>
+    <button data-v="1wk">أسبوعي</button>
     <button data-v="1d">يومي</button>
     <button data-v="60m">ساعة</button>
     <button data-v="15m">15 دقيقة</button>
@@ -68,6 +73,8 @@
     <button data-v="fib">فيبو الكول</button>
     <button data-v="sweep">سحب السيولة</button>
     <button data-v="white">🤍 الشمعة البيضاء</button>
+    <button data-v="divBull">دايفر ماكد إيجابي</button>
+    <button data-v="divBear">دايفر ماكد سلبي</button>
   </div>
   <div class="count" id="count"></div>
   <div class="grid" id="grid"></div>
@@ -78,9 +85,9 @@
   <div class="sig">تمت برمجة وتطوير الموقع بواسطة احمد 💜</div>
 </footer>
 <script>
-const TYPE_LABEL = { entry:'🌪️ منطقة الدخول', breakout:'اختراق ترند القمم', tornado:'💜 شمعة الإعصار', fib:'فيبو الكول', sweep:'سحب السيولة', white:'🤍 الشمعة البيضاء' };
+const TYPE_LABEL = { entry:'🌪️ منطقة الدخول', breakout:'اختراق ترند القمم', tornado:'💜 شمعة الإعصار', fib:'فيبو الكول', sweep:'سحب السيولة', white:'🤍 الشمعة البيضاء', divBull:'دايفر ماكد إيجابي', divBear:'دايفر ماكد سلبي', pinned:'📌 مثبّت' };
 let DATA = { signals: [], counts: {} };
-let filter = { market:'ALL', tf:'ALL', type:'ALL' };
+let filter = { market:'ALL', tf:'ALL', type:'ALL', q:'' };
 const fmt = (x,d) => x==null ? '—' : Number(x).toLocaleString('en-US',{minimumFractionDigits:d==null?2:d, maximumFractionDigits:d==null?2:d});
 const riyadhTime = iso => new Date(iso).toLocaleString('ar-SA',{timeZone:'Asia/Riyadh', hour:'2-digit', minute:'2-digit', day:'numeric', month:'numeric'});
 function deviceId() {
@@ -130,7 +137,8 @@ function levelsHtml(s) {
       '<span class="t">الأهداف: ' + s.fib.targets.map(t=>fmt(t)).join(' · ') + '</span><br>' +
       '<span class="s">الوقف: ' + fmt(s.fib.stop) + '</span></div>';
   } else if (s.type === 'sweep') {
-    h += '<div class="levels">الدعم المسحوب: ' + fmt(s.sweptSupport) + '</div>';
+    h += '<div class="levels">الدعم المسحوب: ' + fmt(s.sweptSupport) +
+      (s.sweepStop ? ' · <span class="s">الوقف: ' + fmt(s.sweepStop) + '</span>' : '') + '</div>';
     if (s.entry) h += '<div class="levels"><span class="t">الأهداف: ' + s.entry.targets.map(t=>fmt(t)).join(' · ') + '</span> · <span class="s">الوقف: ' + fmt(s.entry.stop) + '</span></div>';
   } else if (s.entry) {
     h += '<div class="levels"><span class="z">منطقة الدخول: ' + fmt(s.entry.zoneBottom) + ' – ' + fmt(s.entry.zoneTop) + '</span><br>' +
@@ -138,12 +146,37 @@ function levelsHtml(s) {
   }
   return h;
 }
+function renderCounts() {
+  document.querySelectorAll('#typeFilters button').forEach(btn => {
+    const t = btn.dataset.v;
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    if (t === 'ALL') { btn.textContent = btn.dataset.label; return; }
+    let n = 0;
+    Object.keys(DATA.counts || {}).forEach(k => {
+      const parts = k.split('|');
+      if (parts[2] === t &&
+          (filter.market==='ALL' || parts[0]===filter.market) &&
+          (filter.tf==='ALL' || parts[1]===filter.tf)) n += DATA.counts[k];
+    });
+    btn.textContent = btn.dataset.label + ' (' + n + ')';
+  });
+}
 function render() {
-  const list = (DATA.signals || []).filter(s =>
+  renderCounts();
+  const q = filter.q.trim().toLowerCase();
+  const matchQ = s => !q || s.symbol.toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q);
+  const signals = (DATA.signals || []).filter(s =>
     (filter.market==='ALL' || s.market===filter.market) &&
     (filter.tf==='ALL' || s.tf===filter.tf) &&
-    (filter.type==='ALL' || s.type===filter.type));
-  document.getElementById('count').textContent = 'الإشارات الظاهرة: ' + list.length + ' من ' + (DATA.signals||[]).length;
+    (filter.type==='ALL' || s.type===filter.type) && matchQ(s));
+  // المؤشرات المثبتة أول القائمة دائمًا حتى بلا إشارة (إلا إذا فُلتر بنوع إشارة محدد)
+  const pinned = filter.type==='ALL' ? (DATA.pinned || []).filter(s =>
+    (filter.market==='ALL' || s.market===filter.market) &&
+    (filter.tf==='ALL' || s.tf===filter.tf) && matchQ(s) &&
+    !(DATA.signals || []).some(x => x.symbol===s.symbol && x.tf===s.tf)) : [];
+  const list = pinned.concat(signals);
+  document.getElementById('count').textContent = 'الإشارات الظاهرة: ' + signals.length + ' من ' + (DATA.signals||[]).length +
+    (pinned.length ? ' · والمؤشرات المثبتة: ' + pinned.length : '');
   const emptyBox = document.getElementById('empty');
   emptyBox.style.display = list.length ? 'none' : 'block';
   emptyBox.textContent = DATA.scanning
@@ -152,8 +185,8 @@ function render() {
   document.getElementById('grid').innerHTML = list.map((s,i) => {
     const title = s.market==='SA' && s.symbol!=='TASI' ? s.name + ' ' + s.symbol : s.symbol;
     const cls = s.changePct >= 0 ? 'up' : 'down';
-    return '<div class="card" data-market="'+s.market+'" data-symbol="'+s.symbol+'" data-tf="'+s.tf+'">' +
-      '<div class="top"><div class="sym">'+title+'</div><div class="badge">'+TYPE_LABEL[s.type]+'</div></div>' +
+    return '<div class="card'+(s.pinned?' pinned':'')+'" data-market="'+s.market+'" data-symbol="'+s.symbol+'" data-tf="'+s.tf+'">' +
+      '<div class="top"><div class="sym">'+title+'</div><div class="badge">'+TYPE_LABEL[s.type]+(s.divKind?' '+s.divKind:'')+'</div></div>' +
       '<div class="meta">' + (s.market==='US'?'🇺🇸 الأمريكي':'🇸🇦 السعودي') + ' · فريم ' + s.tfLabel +
       ' · إغلاق الشمعة ' + riyadhTime(s.closeTime) + ' بتوقيت الرياض<br>' +
       'السعر: <b>'+fmt(s.price)+'</b> <span class="'+cls+'">('+(s.changePct>=0?'+':'')+fmt(s.changePct)+'%)</span>' +
@@ -229,6 +262,7 @@ function bindFilters(id, key) {
   });
 }
 bindFilters('marketFilters','market'); bindFilters('tfFilters','tf'); bindFilters('typeFilters','type');
+document.getElementById('search').addEventListener('input', e => { filter.q = e.target.value; render(); });
 let loadTimer = null;
 async function load() {
   clearTimeout(loadTimer);
