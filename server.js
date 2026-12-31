@@ -70,16 +70,18 @@ async function fetchText(url, ms, headers) {
 async function fetchJson(url, ms, headers) { return JSON.parse(await fetchText(url, ms, headers)); }
 
 const TF = {
+  '1wk': { label: 'أسبوعي', range: '5y', interval: '1wk', durSec: 604800 },
   '1d': { label: 'يومي', range: '1y', interval: '1d', durSec: 86400 },
   '60m': { label: 'ساعة', range: '2mo', interval: '60m', durSec: 3600 },
   '15m': { label: '15 دقيقة', range: '15d', interval: '15m', durSec: 900 }
 };
+const PINNED = ['SPX', 'SPX500', 'QQQ', 'SPY'];
 function yahooSymbol(s) { return s.yahoo || (s.market === 'SA' ? s.symbol + '.SR' : s.symbol); }
 
 async function fetchBars(sym, tfKey) {
   const tf = TF[tfKey];
   const range = (sym.market === 'SA' && tf.rangeSA) ? tf.rangeSA : tf.range;
-  const pre = sym.market === 'US' && tfKey !== '1d' ? '&includePrePost=true' : '';
+  const pre = sym.market === 'US' && (tfKey === '60m' || tfKey === '15m') ? '&includePrePost=true' : '';
   const pathQ = '/v8/finance/chart/' + encodeURIComponent(yahooSymbol(sym)) +
     '?range=' + range + '&interval=' + tf.interval + pre;
   let j;
@@ -97,12 +99,29 @@ async function fetchBars(sym, tfKey) {
   for (let i = 0; i < res.timestamp.length; i++) {
     const o = q.open[i], h = q.high[i], l = q.low[i], c = q.close[i], v = q.volume[i];
     if (o == null || h == null || l == null || c == null) continue;
-    if (h === l && o === c && (v || 0) === 0 && sym.symbol !== 'SPX' && sym.symbol !== 'TASI') continue; // شمعة مسطحة شاذة
+    if (h === l && o === c && (v || 0) === 0 && sym.symbol !== 'SPX' && sym.symbol !== 'TASI' && !PINNED.includes(sym.symbol)) continue; // شمعة مسطحة شاذة
     rows.push({ t: res.timestamp[i], o, h, l, c, v: v || 0 });
   }
   // الشموع المغلقة فقط: حذف الشمعة الجارية
   const nowSec = Math.floor(Date.now() / 1000);
-  while (rows.length && tfKey !== '1d' && rows[rows.length - 1].t + tf.durSec > nowSec) rows.pop();
+  while (rows.length && (tfKey === '60m' || tfKey === '15m') && rows[rows.length - 1].t + tf.durSec > nowSec) rows.pop();
+  if (tfKey === '1wk' && rows.length) {
+    // حذف شمعة الأسبوع الجاري: لا تظهر إشاراتها إلا بعد إغلاق جلسة الجمعة
+    const tz = sym.market === 'US' ? 'America/New_York' : 'Asia/Riyadh';
+    const closeHour = sym.market === 'US' ? 16 : 15;
+    const last = rows[rows.length - 1];
+    const weekKey = ts => {
+      const d = new Date(new Date(ts * 1000).toLocaleString('en-US', { timeZone: tz }));
+      const day = (d.getDay() + 6) % 7; // الاثنين=0
+      d.setDate(d.getDate() - day);
+      return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+    };
+    const nowLocal = new Date(new Date().toLocaleString('en-US', { timeZone: tz }));
+    const weekClosed = nowLocal.getDay() === 6 || nowLocal.getDay() === 0 ||
+      (nowLocal.getDay() === 5 && nowLocal.getHours() >= closeHour) ||
+      (sym.market === 'SA' && nowLocal.getDay() === 4 && nowLocal.getHours() >= closeHour);
+    if (weekKey(last.t) === weekKey(nowSec) && !weekClosed) rows.pop();
+  }
   if (tfKey === '1d' && rows.length) {
     // حذف شمعة اليوم إذا الجلسة لم تغلق بعد
     const tz = sym.market === 'US' ? 'America/New_York' : 'Asia/Riyadh';
@@ -199,7 +218,7 @@ function analyze(rows, tfKey, market) {
   if (tornadoAt(last)) signals.push({ type: 'tornado' });
 
   /* الشمعة البيضاء (تظهر للسعودي) */
-  if (market === 'SA' && last >= 12) {
+  if (market === 'SA' && (tfKey === '1d' || tfKey === '60m') && last >= 12) {
     const i = last;
     const support = Math.min.apply(null, L.slice(i - 11, i - 1));
     if (O[i] < L[i - 1] && C[i] > O[i] && C[i] >= L[i - 1] && L[i] <= support && C[i] > support) {
@@ -212,7 +231,7 @@ function analyze(rows, tfKey, market) {
   const fast = emaSeries(C, 12), slow = emaSeries(C, 26);
   const macd = fast.map((f, i) => f - slow[i]);
   const sig = emaSeries(macd, 9);
-  const pct = tfKey === '1d' ? [1.05, 1.10, 1.18] : [1.01, 1.019, 1.033];
+  const pct = (tfKey === '1d' || tfKey === '1wk') ? [1.05, 1.10, 1.18] : [1.01, 1.019, 1.033];
   let trade = false, targetsHit = 0, waitingMa = false, maBroken = false,
       zoneBroken = false, stopTrig = false, waitingMacd = false, pend = null, active = null;
   function swingLow(i) {
@@ -294,14 +313,19 @@ function analyze(rows, tfKey, market) {
     }
   }
 
-  /* سحب السيولة: تأكيد بإغلاق فوق قمة شمعة السحب */
-  if (tfKey !== '15m' || market === 'SA') {
-    const i = last, s = last - 1;
-    if (s >= 21) {
-      const support = Math.min.apply(null, L.slice(s - 20, s));
-      const volAvg = smaAt(V, 20, s) || 0;
-      const swept = L[s] < support && C[s] > support && (volAvg === 0 || V[s] >= volAvg * 0.8);
-      if (swept && C[i] > H[s]) signals.push({ type: 'sweep', sweptSupport: r2(support) });
+  /* سحب السيولة = الكسر الوهمي عند القاع: ذيل يرتد ويغلق فوق القاع السابق،
+     أو شمعة حمراء تغلق تحته ثم ارتداد؛ التأكيد إغلاق الشمعة التالية فوق
+     أعلى شمعة الكسر وفوق القاع السابق، والوقف تحت آخر قاع. يومي/ساعة فقط. */
+  if (tfKey === '1d' || tfKey === '60m') {
+    const i = last, b = last - 1; // b شمعة الكسر، i شمعة التأكيد (آخر مغلقة)
+    if (b >= 21) {
+      const support = Math.min.apply(null, L.slice(b - 20, b));
+      const wickForm = L[b] < support && C[b] > support;
+      const redForm = C[b] < support && C[b] < O[b];
+      if ((wickForm || redForm) && C[i] > H[b] && C[i] > support) {
+        const stop = Math.min(L[b], L[i]) * (1 - 0.002);
+        signals.push({ type: 'sweep', sweptSupport: r2(support), sweepStop: r2(stop) });
+      }
     }
   }
 
@@ -327,6 +351,30 @@ function analyze(rows, tfKey, market) {
       if (C[last] > ema20) score++;
       if (macd[last] > sig[last]) score++;
       signals.push({ type: 'fib', momentum: score });
+    }
+  }
+
+  /* دايفر الماكد إيجابي/سلبي: قاعان/قمتان على السعر مقابل خط الماكد،
+     الإشارة عند تأكيد القاع/القمة الثاني (3 شموع يمين) وبآخر شمعة مغلقة. */
+  {
+    const piv = last - 3;
+    const isPivotLow = i => i >= 5 && L[i] <= Math.min.apply(null, L.slice(i - 5, i)) && L[i] < Math.min.apply(null, L.slice(i + 1, i + 4));
+    const isPivotHigh = i => i >= 5 && H[i] >= Math.max.apply(null, H.slice(i - 5, i)) && H[i] > Math.max.apply(null, H.slice(i + 1, i + 4));
+    if (isPivotLow(piv)) {
+      for (let j = piv - 5; j >= Math.max(5, piv - 60); j--) {
+        if (!isPivotLow(j)) continue;
+        if (L[piv] < L[j] && macd[piv] > macd[j]) signals.push({ type: 'divBull', divKind: 'عادي' });
+        else if (L[piv] > L[j] && macd[piv] < macd[j]) signals.push({ type: 'divBull', divKind: 'مخفي' });
+        break;
+      }
+    }
+    if (isPivotHigh(piv)) {
+      for (let j = piv - 5; j >= Math.max(5, piv - 60); j--) {
+        if (!isPivotHigh(j)) continue;
+        if (H[piv] > H[j] && macd[piv] < macd[j]) signals.push({ type: 'divBear', divKind: 'عادي' });
+        else if (H[piv] < H[j] && macd[piv] > macd[j]) signals.push({ type: 'divBear', divKind: 'مخفي' });
+        break;
+      }
     }
   }
 
@@ -426,6 +474,7 @@ const jobCache = new Map();
 function bucketOf(sym, tfKey) {
   const nowSec = Math.floor(Date.now() / 1000) - 120;
   if (tfKey === '15m') return 'q' + Math.floor(nowSec / 900);
+  if (tfKey === '1wk') return 'w' + Math.floor(nowSec / 604800);
   if (tfKey === '60m') return 'h' + Math.floor(nowSec / 3600);
   const tz = sym.market === 'US' ? 'America/New_York' : 'Asia/Riyadh';
   const closeHour = sym.market === 'US' ? 16 : 15;
@@ -445,12 +494,14 @@ async function scan(force, bypassCache) {
   try {
     const jobs = [];
     for (const s of SYMBOLS) {
+      jobs.push({ sym: s, tf: '1wk' });
       jobs.push({ sym: s, tf: '1d' });
       jobs.push({ sym: s, tf: '60m' });
-      if (s.market === 'US') jobs.push({ sym: s, tf: '15m' });
+      jobs.push({ sym: s, tf: '15m' });
     }
     scanProgress = { total: jobs.length, done: 0 };
     const signals = [];
+    const pinned = [];
     const counts = {};
     const stats = { ok: 0, failed: 0, cached: 0 };
     // نبض السوق والجاما بالتوازي مع المسح، ولا يحجبان نشر الإشارات
@@ -470,6 +521,7 @@ async function scan(force, bypassCache) {
         usCount: SYMBOLS.filter(s => s.market === 'US').length,
         saCount: SYMBOLS.filter(s => s.market === 'SA').length,
         signals: sorted, counts: Object.assign({}, counts),
+        pinned: pinned.slice().sort((x, y) => PINNED.indexOf(x.symbol) - PINNED.indexOf(y.symbol) || ['1wk','1d','60m','15m'].indexOf(x.tf) - ['1wk','1d','60m','15m'].indexOf(y.tf)),
         pulse: pulse || prev.pulse || null,
         gamma: gamma || state.gamma || prev.gamma || null,
         stats: Object.assign({}, stats)
@@ -489,20 +541,35 @@ async function scan(force, bypassCache) {
       const bucket = bucketOf(job.sym, job.tf);
       if (!bypassCache) {
         const hit = jobCache.get(cacheKey);
-        if (hit && hit.bucket === bucket) { stats.cached++; addSignals(hit.list); return; }
+        if (hit && hit.bucket === bucket) { stats.cached++; if (hit.pinnedCard) pinned.push(hit.pinnedCard); addSignals(hit.list); return; }
       }
       let data;
       try { data = await fetchBars(job.sym, job.tf); }
       catch (e) { stats.failed++; return; }
       stats.ok++;
       const list = [];
+      let pinnedCard = null;
       if (data && data.rows.length >= 80) {
         const res = analyze(data.rows, job.tf, job.sym.market);
         if (res) {
+          if (PINNED.includes(job.sym.symbol)) {
+            pinnedCard = {
+              market: job.sym.market, symbol: job.sym.symbol, name: job.sym.name,
+              tf: job.tf, tfLabel: TF[job.tf].label, type: 'pinned', pinned: true,
+              price: r2(data.price || res.close),
+              changePct: res.prevClose ? r2((res.close - res.prevClose) / res.prevClose * 100) : null,
+              barTime: res.barTime,
+              closeTime: new Date((res.barTime + TF[job.tf].durSec) * 1000).toISOString(),
+              entry: res.entry, trend: res.trend, fib: res.fib, compliance: null
+            };
+          }
           for (const sig of res.signals) {
-            // قواعد العرض: سحب السيولة الأمريكي يومي/ساعة فقط، لا شمعة بيضاء للأمريكي
-            if (job.sym.market === 'US' && sig.type === 'sweep' && job.tf === '15m') continue;
-            if (job.sym.market === 'US' && sig.type === 'white') continue;
+            // قواعد العرض بالفريم والسوق
+            const isDiv = sig.type === 'divBull' || sig.type === 'divBear';
+            if (job.tf === '1wk' && !isDiv) continue; // الأسبوعي للدايفر فقط
+            if (job.sym.market === 'SA' && job.tf === '15m' && !isDiv) continue; // السعودي 15 دقيقة للدايفر بالموقع فقط
+            if (sig.type === 'sweep' && job.tf !== '1d' && job.tf !== '60m') continue;
+            if (sig.type === 'white' && (job.sym.market !== 'SA' || (job.tf !== '1d' && job.tf !== '60m'))) continue;
             list.push({
               market: job.sym.market, symbol: job.sym.symbol, name: job.sym.name,
               tf: job.tf, tfLabel: TF[job.tf].label, type: sig.type,
@@ -513,12 +580,15 @@ async function scan(force, bypassCache) {
               entry: res.entry, trend: res.trend, fib: res.fib,
               momentum: sig.momentum != null ? sig.momentum : null,
               sweptSupport: sig.sweptSupport != null ? sig.sweptSupport : null,
-              compliance: (job.sym.symbol === 'SPX' || job.sym.symbol === 'TASI') ? null : 'غير مؤكدة'
+              sweepStop: sig.sweepStop != null ? sig.sweepStop : null,
+              divKind: sig.divKind || null,
+              compliance: (PINNED.includes(job.sym.symbol) || job.sym.symbol === 'TASI') ? null : 'غير مؤكدة'
             });
           }
         }
       }
-      jobCache.set(cacheKey, { bucket, list });
+      jobCache.set(cacheKey, { bucket, list, pinnedCard });
+      if (pinnedCard) pinned.push(pinnedCard);
       addSignals(list);
     });
     // لا ننتظر الجاما أكثر من 25 ثانية؛ إن تأخرت تصل بالطلب التالي من state.gamma
